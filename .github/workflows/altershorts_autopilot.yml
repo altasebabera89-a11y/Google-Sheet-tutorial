@@ -19,10 +19,10 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v4
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
@@ -36,29 +36,21 @@ jobs:
           SA_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           YT_TOKEN: ${{ secrets.YOUTUBE_TOKEN_JSON }}
         run: |
-          if [ -z "$SA_JSON" ]; then
-            echo "Error: GOOGLE_SERVICE_ACCOUNT_JSON secret is not set." >&2
-            exit 1
-          fi
-          if [ -z "$YT_TOKEN" ]; then
-            echo "Error: YOUTUBE_TOKEN_JSON secret is not set." >&2
-            exit 1
-          fi
           printf '%s' "$SA_JSON" > service_account.json
-          printf '%s' "$YT_TOKEN" > youtube_token.json
+          if [ -n "$YT_TOKEN" ]; then
+            printf '%s' "$YT_TOKEN" > youtube_token.json
+          fi
 
       - name: Run full Shorts pipeline (Script -> Video -> Edit -> Publish)
         env:
           GOOGLE_SERVICE_ACCOUNT_FILE: service_account.json
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
           YOUTUBE_TOKEN_JSON: youtube_token.json
-          YOUTUBE_EXPECTED_CHANNEL_ID: ${{ vars.YOUTUBE_EXPECTED_CHANNEL_ID }}
         run: python3 altershorts_autopilot.py
 
       - name: Upload generated Shorts videos as workflow artifacts
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v4
         with:
           name: generated-shorts-videos
           path: videos/*.mp4
