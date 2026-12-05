@@ -8,10 +8,9 @@ Runs all stages automatically on a schedule (e.g., GitHub Actions):
      script (130-150 words across 8-10 scenes), Hook, high-CTR YouTube Title,
      SEO Description & Hashtags, Tags, Master Video Prompt, and Storyboard.
   2. GENERATING & EDITING  (Scripting -> Scheduled):
-     Generates 9:16 AI scene images (Gemini Image API -> optional HuggingFace Flux ->
-     free Pollinations.ai -> bold Pillow card fallback), overlays Shorts captions,
-     generates natural-paced voiceover (edge-tts), and edits them into a 50-58s
-     1080x1920 MP4 with alternating Ken Burns zoom/pan motion via ffmpeg.
+     Generates 9:16 AI scene images (Gemini Image API -> optional Hugging Face Flux),
+     synchronizes each scene caption with its edge-tts voiceover, and adds visible
+     Ken Burns motion plus an original synthesized music bed using ffmpeg.
   3. PUBLISHING  (Scheduled -> Published):
      If YOUTUBE_TOKEN_JSON is provided, uploads the MP4 to YouTube Studio with full
      metadata, saves Published URL to column K, and sets Status to Published.
@@ -29,7 +28,9 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import math
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -38,6 +39,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import wave
 from typing import Any
 
 CALENDAR_SHEET_ID = os.environ.get(
@@ -129,8 +131,7 @@ def overlay_shorts_caption(img_path: str, caption: str) -> None:
 def generate_scene_image(
     prompt: str, caption: str, scene_num: int, out_path: str, api_key: str
 ) -> None:
-    """Generate a 9:16 scene image (Gemini -> HuggingFace -> Pollinations -> Pillow) + caption."""
-    # 1. Try Gemini Image API
+    """Generate a 9:16 AI image with Gemini or optional Hugging Face Flux."""
     payload = json.dumps(
         {
             "contents": [
@@ -143,6 +144,7 @@ def generate_scene_image(
         }
     ).encode("utf-8")
 
+    failures = []
     for model in GEMINI_IMAGE_MODELS:
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/{model}"
@@ -161,10 +163,11 @@ def generate_scene_image(
                         f.write(base64.b64decode(inline["data"]))
                     overlay_shorts_caption(out_path, caption)
                     return
+            failures.append(f"{model}: response contained no image data")
         except Exception as exc:
             print(f"  [Image {model} skipped] {exc}")
+            failures.append(f"{model}: {exc}")
 
-    # 2. Try optional free Hugging Face Inference API (FLUX.1-schnell)
     hf_token = os.environ.get("HF_TOKEN", "").strip()
     if hf_token:
         try:
@@ -180,57 +183,31 @@ def generate_scene_image(
             )
             with urllib.request.urlopen(hf_req, timeout=60) as resp:
                 img_bytes = resp.read()
-            if len(img_bytes) > 10000:
-                with open(out_path, "wb") as f:
-                    f.write(img_bytes)
-                overlay_shorts_caption(out_path, caption)
-                print(f"  [HuggingFace Flux] Generated AI image for Scene {scene_num}")
-                return
-        except Exception as exc:
-            print(f"  [HuggingFace skipped] {exc}")
-
-    # 3. Try free Pollinations AI image generator (no API key required)
-    try:
-        clean_prompt = urllib.parse.quote(f"{prompt}, vertical 9:16, no text")
-        pol_url = (
-            f"https://image.pollinations.ai/prompt/{clean_prompt}"
-            f"?width=1080&height=1920&nologo=true&model=flux&seed={scene_num * 101}"
-        )
-        req = urllib.request.Request(pol_url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            img_bytes = resp.read()
-        if len(img_bytes) > 10000:
+            if not (
+                img_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+                or img_bytes.startswith(b"\xff\xd8")
+            ):
+                raise RuntimeError("Hugging Face returned data that is not a PNG or JPEG image")
             with open(out_path, "wb") as f:
                 f.write(img_bytes)
             overlay_shorts_caption(out_path, caption)
-            print(f"  [Pollinations] Generated AI image for Scene {scene_num}")
+            print(f"  [Hugging Face Flux] Generated AI image for Scene {scene_num}")
             return
-    except Exception as exc:
-        print(f"  [Pollinations skipped] {exc}")
+        except Exception as exc:
+            print(f"  [HuggingFace skipped] {exc}")
+            failures.append(f"Hugging Face Flux: {exc}")
 
-    # 4. Final fallback: bold, readable 1080x1920 gradient caption card
-    from PIL import Image, ImageDraw, ImageFont
-
-    img = Image.new("RGB", (1080, 1920), color=(20, 26, 48))
-    draw = ImageDraw.Draw(img)
-    for y in range(1920):
-        r = int(20 + (y / 1920) * 35)
-        g = int(26 + (y / 1920) * 20)
-        b = int(48 + (y / 1920) * 72)
-        draw.line([(0, y), (1080, y)], fill=(r, g, b))
-
-    font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-    badge_font = ImageFont.truetype(font_path, 36) if os.path.exists(font_path) else ImageFont.load_default()
-    draw.rounded_rectangle([(90, 220), (340, 290)], radius=20, fill=(255, 70, 95))
-    draw.text((130, 234), f"SCENE {scene_num}", fill=(255, 255, 255), font=badge_font)
-    img.save(out_path, "PNG")
-    overlay_shorts_caption(out_path, caption)
+    details = "; ".join(failures) or "No image provider is available."
+    raise RuntimeError(
+        f"No image provider generated artwork for scene {scene_num}; "
+        f"refusing to build or publish a text-card video. {details}"
+    )
 
 
 async def _synthesize_tts(text: str, out_mp3: str) -> None:
     import edge_tts
 
-    # Natural pace (+0%) keeps 130-150 words right around 50-58 seconds
+    # Keep every scene line at a natural speaking pace.
     communicate = edge_tts.Communicate(text, voice="en-US-GuyNeural", rate="+0%")
     await communicate.save(out_mp3)
 
@@ -253,28 +230,88 @@ def generate_voiceover(text: str, out_mp3: str) -> float:
         text=True,
         check=True,
     )
-    return float(probe.stdout.strip() or "50.0")
+    duration = float(probe.stdout.strip())
+    if duration <= 0:
+        raise RuntimeError(f"Voiceover has an invalid duration: {duration}")
+    return duration
+
+
+def generate_background_music(duration: float, out_wav: str) -> None:
+    """Create an original ambient music bed without external tracks or dependencies."""
+    sample_rate = 22050
+    chords = [
+        (130.81, 164.81, 196.00),
+        (110.00, 130.81, 164.81),
+        (87.31, 110.00, 130.81),
+        (98.00, 123.47, 146.83),
+    ]
+    frame_count = int(duration * sample_rate)
+    with wave.open(out_wav, "wb") as music:
+        music.setnchannels(2)
+        music.setsampwidth(2)
+        music.setframerate(sample_rate)
+        for start in range(0, frame_count, 4096):
+            chunk = bytearray()
+            for frame in range(start, min(start + 4096, frame_count)):
+                t = frame / sample_rate
+                chord_position = t % 4
+                chord_index = int(t // 4) % len(chords)
+                chord = chords[chord_index]
+                fade_in = min(1.0, t / 1.25)
+                fade_out = min(1.0, max(0.0, (duration - t) / 1.5))
+                pulse = 0.86 + 0.14 * math.sin(2 * math.pi * 0.25 * t)
+                tone = sum(math.sin(2 * math.pi * note * t) for note in chord) / len(chord)
+                if chord_position > 3.5:
+                    next_chord = chords[(chord_index + 1) % len(chords)]
+                    next_tone = sum(
+                        math.sin(2 * math.pi * note * t) for note in next_chord
+                    ) / len(next_chord)
+                    blend = (chord_position - 3.5) / 0.5
+                    tone = tone * (1 - blend) + next_tone * blend
+                sample = int(
+                    max(-1.0, min(1.0, tone * fade_in * fade_out * pulse * 0.18))
+                    * 32767
+                )
+                chunk.extend(struct.pack("<hh", sample, sample))
+            music.writeframesraw(chunk)
 
 
 def assemble_short_video(
-    image_paths: list[str], audio_path: str, audio_duration: float, out_mp4: str
+    image_paths: list[str],
+    audio_paths: list[str],
+    scene_durations: list[float],
+    out_mp4: str,
 ) -> float:
-    """Edit 9:16 scene images + voiceover into a ~50-58s 1080x1920 MP4 with Ken Burns motion."""
+    """Create moving scene clips synchronized to narration, captions, and music."""
+    if not image_paths or not (
+        len(image_paths) == len(audio_paths) == len(scene_durations)
+    ):
+        raise ValueError("Each scene must have one image, one voiceover, and one duration.")
+
+    target_duration = sum(scene_durations)
+    if target_duration <= 0:
+        raise ValueError(f"Video duration must be positive, got {target_duration}.")
+
     os.makedirs(os.path.dirname(out_mp4) or ".", exist_ok=True)
-    # Ensure at least 48s (and max 58s for YouTube Shorts)
-    target_duration = min(58.0, max(48.0, audio_duration + 1.5))
-    per_scene = max(3.5, target_duration / max(1, len(image_paths)))
 
     with tempfile.TemporaryDirectory() as tmp:
         clip_paths = []
-        for idx, img_path in enumerate(image_paths):
+        for idx, (img_path, duration) in enumerate(zip(image_paths, scene_durations)):
             clip = os.path.join(tmp, f"scene_{idx}.mp4")
-            frames = int(per_scene * 30)
-            # Alternate zoom-in and slow zoom-out for dynamic pacing
+            frames = max(1, int(duration * 30))
+            zoom_step = 0.22 / frames
             if idx % 2 == 0:
-                zp = f"zoompan=z='min(zoom+0.0010,1.14)':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=30"
+                zoom = (
+                    f"zoompan=z='min(1+on*{zoom_step:.8f},1.22)':d=1:"
+                    f"x='(iw-iw/zoom)*min(on/{frames},1)':"
+                    "y='ih/2-(ih/zoom/2)':s=1080x1920:fps=30"
+                )
             else:
-                zp = f"zoompan=z='if(lte(zoom,1.0),1.14,max(1.001,zoom-0.0010))':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=30"
+                zoom = (
+                    f"zoompan=z='max(1,1.22-on*{zoom_step:.8f})':d=1:"
+                    "x='iw/2-(iw/zoom/2)':"
+                    f"y='(ih-ih/zoom)*min(on/{frames},1)':s=1080x1920:fps=30"
+                )
 
             subprocess.run(
                 [
@@ -282,16 +319,19 @@ def assemble_short_video(
                     "-y",
                     "-loop",
                     "1",
+                    "-framerate",
+                    "30",
                     "-i",
                     img_path,
                     "-vf",
-                    f"scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,{zp}",
+                    f"scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,{zoom}",
                     "-t",
-                    f"{per_scene:.2f}",
+                    f"{duration:.3f}",
                     "-c:v",
                     "libx264",
                     "-pix_fmt",
                     "yuv420p",
+                    "-an",
                     clip,
                 ],
                 check=True,
@@ -299,10 +339,20 @@ def assemble_short_video(
             )
             clip_paths.append(clip)
 
-        concat_file = os.path.join(tmp, "concat.txt")
-        with open(concat_file, "w", encoding="utf-8") as f:
-            for c in clip_paths:
-                f.write(f"file '{c}'\n")
+        def write_concat_file(paths: list[str], name: str) -> str:
+            concat_path = os.path.join(tmp, name)
+            with open(concat_path, "w", encoding="utf-8") as f:
+                for path in paths:
+                    safe_path = os.path.abspath(path).replace("\\", "/").replace("'", "\\'")
+                    f.write(f"file '{safe_path}'\n")
+            return concat_path
+
+        video_concat = write_concat_file(clip_paths, "video_concat.txt")
+        audio_concat = write_concat_file(audio_paths, "audio_concat.txt")
+        video_path = os.path.join(tmp, "video.mp4")
+        voiceover_path = os.path.join(tmp, "voiceover.m4a")
+        music_path = os.path.join(tmp, "music.wav")
+        mixed_audio_path = os.path.join(tmp, "mixed_audio.m4a")
 
         subprocess.run(
             [
@@ -313,19 +363,75 @@ def assemble_short_video(
                 "-safe",
                 "0",
                 "-i",
-                concat_file,
+                video_concat,
+                "-c",
+                "copy",
+                video_path,
+            ],
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-f",
+                "concat",
+                "-safe",
+                "0",
                 "-i",
-                audio_path,
-                "-af",
-                "apad",
-                "-t",
-                f"{target_duration:.2f}",
-                "-c:v",
-                "libx264",
+                audio_concat,
                 "-c:a",
                 "aac",
                 "-b:a",
                 "192k",
+                voiceover_path,
+            ],
+            check=True,
+            capture_output=True,
+        )
+        generate_background_music(target_duration, music_path)
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-i",
+                voiceover_path,
+                "-i",
+                music_path,
+                "-filter_complex",
+                "[1:a]volume=0.30[music];"
+                "[0:a][music]amix=inputs=2:duration=first:dropout_transition=1:normalize=0[aout]",
+                "-map",
+                "[aout]",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                mixed_audio_path,
+            ],
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-i",
+                video_path,
+                "-i",
+                mixed_audio_path,
+                "-map",
+                "0:v:0",
+                "-map",
+                "1:a:0",
+                "-c:v",
+                "copy",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-shortest",
                 "-movflags",
                 "+faststart",
                 out_mp4,
@@ -450,26 +556,35 @@ def stage_generate_and_edit(ss: Any, gemini_key: str) -> int:
 
         with tempfile.TemporaryDirectory() as tmp:
             img_paths = []
-            voice_lines = []
+            audio_paths = []
+            scene_durations = []
             for idx, s in enumerate(scenes):
                 img_prompt = s[5] if len(s) > 5 else ""
                 vo_line = s[7] if len(s) > 7 else ""
+                if not img_prompt.strip() or not vo_line.strip():
+                    raise RuntimeError(
+                        f"{short_id}: storyboard scene {idx + 1} needs an image prompt "
+                        "and a voiceover line so visuals and captions can stay synchronized."
+                    )
+
                 img_path = os.path.join(tmp, f"scene_{idx}.png")
                 generate_scene_image(img_prompt, vo_line, idx + 1, img_path, gemini_key)
                 img_paths.append(img_path)
-                if vo_line.strip():
-                    voice_lines.append(vo_line.strip())
-
-            full_vo = " ".join(voice_lines) or (padded[3] or padded[7] or short_id)
-            audio_path = os.path.join(tmp, "voiceover.mp3")
-            audio_dur = generate_voiceover(full_vo, audio_path)
+                audio_path = os.path.join(tmp, f"voiceover_{idx}.mp3")
+                scene_durations.append(generate_voiceover(vo_line.strip(), audio_path))
+                audio_paths.append(audio_path)
 
             cal_ws.update_cell(row_idx, 5, "Editing")
-            final_dur = assemble_short_video(img_paths, audio_path, audio_dur, out_mp4)
+            final_dur = assemble_short_video(
+                img_paths, audio_paths, scene_durations, out_mp4
+            )
 
         cal_ws.update_cell(row_idx, 5, "Scheduled")
         count += 1
-        print(f"  -> Built {out_mp4} (audio {audio_dur:.1f}s -> video {final_dur:.1f}s)")
+        print(
+            f"  -> Built {out_mp4} with synchronized voice and captions "
+            f"({final_dur:.1f}s total)"
+        )
     return count
 
 

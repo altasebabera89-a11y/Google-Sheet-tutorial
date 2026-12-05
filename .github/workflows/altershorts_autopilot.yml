@@ -45,6 +45,7 @@ jobs:
         env:
           GOOGLE_SERVICE_ACCOUNT_FILE: service_account.json
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
           YOUTUBE_TOKEN_JSON: youtube_token.json
         run: python3 altershorts_autopilot.py
 
