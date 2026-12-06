@@ -8,7 +8,7 @@ Runs all stages automatically on a schedule (e.g., GitHub Actions):
      script (130-150 words across 8-10 scenes), Hook, high-CTR YouTube Title,
      SEO Description & Hashtags, Tags, Master Video Prompt, and Storyboard.
   2. GENERATING & EDITING  (Scripting -> Scheduled):
-     Generates 9:16 AI scene images (Gemini Image API -> optional Hugging Face Flux),
+     Generates 9:16 AI scene images with the configured Gemini image models,
      synchronizes each scene caption with its edge-tts voiceover, and adds visible
      Ken Burns motion plus an original synthesized music bed using ffmpeg.
   3. PUBLISHING  (Scheduled -> Published):
@@ -18,7 +18,6 @@ Runs all stages automatically on a schedule (e.g., GitHub Actions):
 Environment variables:
     GOOGLE_SERVICE_ACCOUNT_FILE   Path to service_account.json (required)
     GEMINI_API_KEY                Google AI Studio API key (required)
-    HF_TOKEN                      Optional free Hugging Face token for Flux images
     YOUTUBE_TOKEN_JSON            Path to youtube_token.json (optional, for auto-publish)
     YOUTUBE_PRIVACY               "private", "unlisted", or "public" (default: "unlisted")
 """
@@ -131,7 +130,7 @@ def overlay_shorts_caption(img_path: str, caption: str) -> None:
 def generate_scene_image(
     prompt: str, caption: str, scene_num: int, out_path: str, api_key: str
 ) -> None:
-    """Generate a 9:16 AI image with Gemini or optional Hugging Face Flux."""
+    """Generate a 9:16 AI image with Gemini; fail explicitly if all models are unavailable."""
     payload = json.dumps(
         {
             "contents": [
@@ -167,35 +166,6 @@ def generate_scene_image(
         except Exception as exc:
             print(f"  [Image {model} skipped] {exc}")
             failures.append(f"{model}: {exc}")
-
-    hf_token = os.environ.get("HF_TOKEN", "").strip()
-    if hf_token:
-        try:
-            hf_url = "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell"
-            hf_req = urllib.request.Request(
-                hf_url,
-                data=json.dumps({"inputs": f"9:16 vertical, no text, {prompt}"}).encode("utf-8"),
-                headers={
-                    "Authorization": f"Bearer {hf_token}",
-                    "Content-Type": "application/json",
-                },
-                method="POST",
-            )
-            with urllib.request.urlopen(hf_req, timeout=60) as resp:
-                img_bytes = resp.read()
-            if not (
-                img_bytes.startswith(b"\x89PNG\r\n\x1a\n")
-                or img_bytes.startswith(b"\xff\xd8")
-            ):
-                raise RuntimeError("Hugging Face returned data that is not a PNG or JPEG image")
-            with open(out_path, "wb") as f:
-                f.write(img_bytes)
-            overlay_shorts_caption(out_path, caption)
-            print(f"  [Hugging Face Flux] Generated AI image for Scene {scene_num}")
-            return
-        except Exception as exc:
-            print(f"  [HuggingFace skipped] {exc}")
-            failures.append(f"Hugging Face Flux: {exc}")
 
     details = "; ".join(failures) or "No image provider is available."
     raise RuntimeError(

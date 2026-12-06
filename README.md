@@ -3,10 +3,9 @@ my firt tutorial github
 
 ## Shorts video generation
 
-The pipeline uses Gemini for scene artwork and can fall back to Hugging Face Flux
-when the optional `HF_TOKEN` Actions secret is configured. These free-tier
-providers can have rate limits; if neither returns a valid image, the run stops
-instead of publishing text-card fallback frames.
+The pipeline uses Gemini image models for scene artwork. Image generation can be
+rate-limited; if all configured models fail, the run stops instead of publishing
+text-card fallback frames. Retry after the Gemini quota resets.
 
 FFmpeg applies alternating zoom and pan motion to each image. Each scene's
 caption and clip duration follow that scene's generated voiceover, so the video
