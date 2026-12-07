@@ -1,0 +1,62 @@
+name: Altershorts Continuous Pipeline
+
+on:
+  schedule:
+    # Runs automatically every 6 hours
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  run-autopilot:
+    runs-on: ubuntu-latest
+
+    env:
+      CALENDAR_SHEET_ID: "1o3WGyNXw5Xn-A4BCsiTll3ejj6YN9payoAVB8O7o_5A"
+      YOUTUBE_PRIVACY: "unlisted"
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ffmpeg and Python dependencies
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          pip install --no-cache-dir gspread google-api-python-client google-auth-oauthlib edge-tts pillow
+
+      - name: Write credentials
+        env:
+          SA_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          YT_TOKEN: ${{ secrets.YOUTUBE_TOKEN_JSON }}
+        run: |
+          printf '%s' "$SA_JSON" > service_account.json
+          if [ -n "$YT_TOKEN" ]; then
+            printf '%s' "$YT_TOKEN" > youtube_token.json
+          fi
+
+      - name: Run full Shorts pipeline (Script -> Video -> Edit -> Publish)
+        env:
+          GOOGLE_SERVICE_ACCOUNT_FILE: service_account.json
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          YOUTUBE_TOKEN_JSON: youtube_token.json
+        run: python3 altershorts_autopilot.py
+
+      - name: Upload generated Shorts videos as workflow artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: generated-shorts-videos
+          path: videos/*.mp4
+          if-no-files-found: ignore
+
+      - name: Clean up credentials
+        if: always()
+        run: rm -f service_account.json youtube_token.json
